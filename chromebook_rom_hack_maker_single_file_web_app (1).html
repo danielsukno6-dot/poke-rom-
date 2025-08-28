@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Chromebook ROM Hack Maker — Simple Hex Editor + IPS Export</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:18px;background:#f7f8fb;color:#111}
+    h1{font-size:20px}
+    .box{background:#fff;padding:12px;border-radius:10px;box-shadow:0 6px 18px rgba(20,30,60,0.06);margin-bottom:12px}
+    input[type=file]{display:block}
+    .row{display:flex;gap:8px;flex-wrap:wrap}
+    .hexgrid{font-family:monospace;white-space:pre;overflow:auto;border:1px solid #eee;padding:8px;height:240px;background:#0b1220;color:#dff}
+    label{font-weight:600}
+    button{background:#0b63ff;color:#fff;border:none;padding:8px 12px;border-radius:8px;cursor:pointer}
+    button.secondary{background:#eee;color:#111}
+    small{color:#555}
+    .warn{color:#a33;font-weight:700}
+    .controls{display:flex;gap:8px;align-items:center}
+    input[type=text],input[type=number]{padding:6px;border-radius:6px;border:1px solid #ddd}
+  </style>
+</head>
+<body>
+  <h1>Chromebook ROM Hack Maker</h1>
+  <p class="small">A single-file browser tool for Chromebooks: load a GBA ROM (or any binary), make byte edits, search bytes, and export a patched ROM or an IPS patch. <span class="warn">Always work on a copy of your ROM and only edit ROMs you legally own.</span></p>
+
+  <div class="box">
+    <label>1) Load ROM file</label>
+    <input id="romfile" type="file" accept="*/*" />
+    <div id="rominfo" style="margin-top:8px"></div>
+  </div>
+
+  <div class="box">
+    <label>2) Hex viewer / simple editor</label>
+    <div style="margin:8px 0" class="row">
+      <div class="controls">
+        <label>Page size:</label>
+        <input id="pagesize" type="number" value="512" min="16" step="16" style="width:90px" />
+        <label>Page #:</label>
+        <input id="pagenum" type="number" value="0" min="0" style="width:70px" />
+        <button id="loadpage">Load page</button>
+      </div>
+    </div>
+    <div id="hexview" class="hexgrid">No ROM loaded</div>
+    <div style="margin-top:8px">Edit bytes by entering an absolute offset (decimal) and hex byte value:</div>
+    <div class="row" style="margin-top:6px">
+      <input id="editoff" type="number" placeholder="offset (decimal)" />
+      <input id="edithex" type="text" placeholder="hex (e.g. 3F)" style="width:90px" />
+      <button id="applyedit">Apply Edit</button>
+      <button id="resetedits" class="secondary">Reset edits</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <label>3) Search bytes</label>
+    <div style="margin-top:8px" class="row">
+      <input id="searchhex" type="text" placeholder="hex sequence (e.g. 0A 1B FF)" style="width:220px" />
+      <button id="searchbtn">Search</button>
+      <div id="searchres" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <label>4) Export</label>
+    <div style="margin-top:8px" class="row">
+      <button id="downloadrom">Download patched ROM</button>
+      <button id="exportips" class="secondary">Export IPS patch (diff)</button>
+      <button id="downloadorig" class="secondary">Download original ROM (copy)</button>
+    </div>
+    <div style="margin-top:8px"><small>IPS export supports simple hunks (no RLE). If you need RLE (very large hunks) we'll warn you.</small></div>
+  </div>
+
+  <div id="status"></div>
+
+<script>
+let origBuf = null;
+let romBuf = null; // working copy as Uint8Array
+
+const $ = id => document.getElementById(id);
+
+$('romfile').addEventListener('change', async (e)=>{
+  const f = e.target.files[0];
+  if(!f) return;
+  const arr = new Uint8Array(await f.arrayBuffer());
+  origBuf = arr.slice();
+  romBuf = arr.slice();
+  $('rominfo').innerText = `Loaded ${f.name} — ${arr.length} bytes`;
+  $('hexview').innerText = '';
+  setStatus('ROM loaded. Use page viewer or search.');
+});
+
+function setStatus(s){ $('status').innerText = s }
+
+$('loadpage').addEventListener('click', ()=>{
+  if(!romBuf) return alert('Load a ROM first');
+  const pageSize = parseInt($('pagesize').value,10)||512;
+  const pageNum = parseInt($('pagenum').value,10)||0;
+  const start = pageNum * pageSize;
+  const end = Math.min(romBuf.length, start + pageSize);
+  if(start>=romBuf.length) return alert('Page out of range');
+  const slice = romBuf.slice(start,end);
+  $('hexview').innerText = renderHexGrid(slice,start);
+});
+
+function renderHexGrid(uint8, base){
+  let out='';
+  for(let i=0;i<uint8.length;i+=16){
+    const addr = (base + i).toString().padStart(8,'0');
+    const chunk = Array.from(uint8.slice(i,i+16)).map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' ');
+    out += addr + '  ' + chunk + '\n';
+  }
+  return out;
+}
+
+$('applyedit').addEventListener('click', ()=>{
+  if(!romBuf) return alert('Load a ROM first');
+  let off = parseInt($('editoff').value,10);
+  if(Number.isNaN(off)) return alert('Invalid offset');
+  let hex = $('edithex').value.trim().replace(/[^0-9A-Fa-f]/g,'');
+  if(hex.length===0) return alert('Enter a hex byte');
+  if(hex.length>2) hex = hex.slice(0,2);
+  const val = parseInt(hex,16);
+  if(isNaN(val) || val<0 || val>255) return alert('Invalid hex value');
+  if(off<0 || off>=romBuf.length) return alert('Offset out of range');
+  romBuf[off] = val;
+  setStatus(`Wrote 0x${hex.toUpperCase()} at offset ${off}`);
+});
+
+$('resetedits').addEventListener('click', ()=>{
+  if(!origBuf) return;
+  romBuf = origBuf.slice();
+  setStatus('Edits reset to original ROM');
+});
+
+$('searchbtn').addEventListener('click', ()=>{
+  if(!romBuf) return alert('Load a ROM first');
+  const raw = $('searchhex').value.trim();
+  const cleaned = raw.replace(/[^0-9A-Fa-f]/g,'');
+  if(cleaned.length===0 || cleaned.length%2!==0) return alert('Enter an even-length hex sequence, e.g. 0A 1B FF');
+  const needle = [];
+  for(let i=0;i<cleaned.length;i+=2) needle.push(parseInt(cleaned.substr(i,2),16));
+  const matches = [];
+  for(let i=0;i<=romBuf.length-needle.length;i++){
+    let ok=true;
+    for(let j=0;j<needle.length;j++) if(romBuf[i+j]!==needle[j]){ ok=false; break }
+    if(ok) matches.push(i);
+  }
+  $('searchres').innerText = matches.length===0? 'No matches found' : 'Matches at offsets: ' + matches.join(', ');
+  setStatus(`Search complete — ${matches.length} result(s)`);
+});
+
+$('downloadrom').addEventListener('click', ()=>{
+  if(!romBuf) return alert('Load a ROM first');
+  const blob = new Blob([romBuf],{type:'application/octet-stream'});
+  downloadBlob(blob, 'patched.rom');
+});
+
+$('downloadorig').addEventListener('click', ()=>{
+  if(!origBuf) return alert('Load a ROM first');
+  const blob = new Blob([origBuf],{type:'application/octet-stream'});
+  downloadBlob(blob, 'original_copy.rom');
+});
+
+$('exportips').addEventListener('click', ()=>{
+  if(!origBuf || !romBuf) return alert('Load a ROM first');
+  try{
+    const ips = makeIPS(origBuf, romBuf);
+    const blob = new Blob([ips],{type:'application/octet-stream'});
+    downloadBlob(blob,'changes.ips');
+    setStatus('IPS patch exported (simple hunks, no RLE)');
+  }catch(e){ alert('Failed to create IPS: '+e.message) }
+});
+
+function downloadBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+
+// Create a simple IPS file from two Uint8Array buffers. Supports multiple hunks, each <= 0xFFFF bytes. No RLE.
+function makeIPS(orig, mod){
+  if(orig.length !== mod.length){
+    // IPS supports different sizes, but we will treat missing bytes as differences
+    const maxLen = Math.max(orig.length, mod.length);
+    const o = new Uint8Array(maxLen);
+    const m = new Uint8Array(maxLen);
+    o.set(orig);
+    m.set(mod);
+    orig = o; mod = m;
+  }
+  const diffs = [];
+  let i=0;
+  while(i<orig.length){
+    if(orig[i]!==mod[i]){
+      const start=i; let end=i+1;
+      while(end<orig.length && mod[end]!==orig[end] && (end-start)<0xFFFF) end++;
+      diffs.push({start, data:mod.slice(start,end)});
+      i=end;
+    } else i++;
+  }
+  // Build IPS
+  const hdr = stringToBytes('PATCH');
+  const chunks = [hdr];
+  diffs.forEach(d=>{
+    const rec = [];
+    rec.push((d.start >> 16) & 0xFF);
+    rec.push((d.start >> 8) & 0xFF);
+    rec.push(d.start & 0xFF);
+    const size = d.data.length;
+    rec.push((size >> 8) & 0xFF);
+    rec.push(size & 0xFF);
+    chunks.push(new Uint8Array(rec));
+    chunks.push(d.data);
+  });
+  chunks.push(stringToBytes('EOF'));
+  // concat
+  let totalLen = 0;
+  chunks.forEach(c=> totalLen += c.length);
+  const out = new Uint8Array(totalLen);
+  let p=0; chunks.forEach(c=>{ out.set(c,p); p+=c.length });
+  return out;
+}
+
+function stringToBytes(s){
+  const out = new Uint8Array(s.length);
+  for(let i=0;i<s.length;i++) out[i]=s.charCodeAt(i);
+  return out;
+}
+
+</script>
+</body>
+</html>
